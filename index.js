@@ -30,7 +30,7 @@ let skriptJarPath;
 let latestSkriptRelease;
 
 // Addons
-let addons;
+const addons = [];
 const addonPaths = [];
 
 // Runner
@@ -70,8 +70,9 @@ async function downloadSkript() {
   if (!downloadUrl) stepError('Cannot retrieve Skript browser download URL from latest Skript release!');
   const writer = fs.createWriteStream(skriptJarPath);
   const { data: skriptJar } = await axios.get(downloadUrl, { responseType: 'stream' });
-  await skriptJar.pipe(writer);
-  return new Promise((resolve) => writer.on('finish', resolve));
+  const pipe = skriptJar.pipe(writer);
+  await new Promise((resolve) => pipe.on('finish', resolve));
+  return stepComplete('Skript downloaded', `Skript v${latestSkriptRelease.tag_name} has been downloaded!`);
 }
 
 async function fetchLatestPaper() {
@@ -94,30 +95,35 @@ async function downloadPaper() {
   if (await fs.existsSync(paperJarPath)) return stepComplete('Download skipped', `Paper ${latestPaperVersion}, build #${latestPaperBuild} was already downloaded!`);
   const writer = fs.createWriteStream(paperJarPath);
   const { data: paperJar } = await axios.get(`https://papermc.io/api/v2/projects/paper/versions/${latestPaperVersion}/builds/${latestPaperBuild}/downloads/paper-${latestPaperVersion}-${latestPaperBuild}.jar`, { responseType: 'stream' });
-  await paperJar.pipe(writer);
-  return new Promise((resolve) => writer.on('finish', resolve));
+  const pipe = paperJar.pipe(writer);
+  await new Promise((resolve) => pipe.on('finish', resolve));
+  return stepComplete('Paper downloaded', `Paper ${latestPaperVersion}, build #${latestPaperBuild} has been downloaded!`);
 }
 
 async function initAddons() {
   const addonsName = core.getInput('addons');
   if (!addonsName) return;
-  addons = addonsName.split('\n').filter((elt) => elt !== '');
+  addonsName.split('\n').filter((elt) => elt !== '').forEach(addons.push);
 }
 
 async function downloadAddons() {
   stepStart('Download addons');
   const { data: skriptToolsAddons } = await axios.get('https://api.skripttools.net/v4/addons');
-  await addons.forEach(async (addon) => {
-    const addonName = Object.keys(skriptToolsAddons.data).filter((name) => name === addon).shift();
+  // eslint-disable-next-line guard-for-in
+  for (const addon in addons) {
+    const addonName = Object.keys(skriptToolsAddons.data)
+      .filter((name) => name === addons[addon]).shift();
     const latestVersion = skriptToolsAddons.data[addonName].pop();
     const addonPath = path.join(tempPath, latestVersion);
     addonPaths.push(addonPath);
-    if (await fs.existsSync(addonPath)) stepComplete(addonName, 'This addon has already been downloaded');
+    if (await fs.existsSync(addonPath)) return stepComplete(addonName, 'Skipped');
     const writer = fs.createWriteStream(addonPath);
     const { data: addonJar } = await axios.get(`https://skripttools.net/dl/${encodeURIComponent(latestVersion)}`, { responseType: 'stream' });
-    await addonJar.pipe(writer);
+    const pipe = addonJar.pipe(writer);
+    await new Promise((resolve) => pipe.on('finish', resolve));
     stepComplete(addonName, 'This addon has been downloaded');
-  });
+  }
+  return true;
 }
 
 async function setupRunner() {
@@ -179,11 +185,9 @@ async function run() {
 
   await fetchLatestSkript();
   await downloadSkript();
-  stepComplete('Skript downloaded', `Skript v${latestSkriptRelease.tag_name} has been downloaded!`);
 
   await fetchLatestPaper();
   await downloadPaper();
-  stepComplete('Paper downloaded', `Paper ${latestPaperVersion}, build #${latestPaperBuild} has been downloaded!`);
 
   await initAddons();
   if (addons) await downloadAddons();

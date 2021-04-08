@@ -1,5 +1,212 @@
-require('./sourcemap-register.js');/******/ (() => { // webpackBootstrap
+require('./sourcemap-register.js');module.exports =
+/******/ (() => { // webpackBootstrap
 /******/ 	var __webpack_modules__ = ({
+
+/***/ 2932:
+/***/ ((__unused_webpack_module, __unused_webpack_exports, __nccwpck_require__) => {
+
+const core = __nccwpck_require__(2186);
+const exec = __nccwpck_require__(1514);
+const fs = __nccwpck_require__(5747);
+const path = __nccwpck_require__(5622);
+const axios = __nccwpck_require__(6545);
+const glob = __nccwpck_require__(1957);
+const {
+  stepStart,
+  stepComplete,
+  stepError,
+} = __nccwpck_require__(1517);
+
+const basePath = path.join(__dirname, 'skript-action');
+const tempPath = path.join(basePath, 'temp');
+const runnerPath = path.join(basePath, 'runner');
+const pluginsPath = path.join(runnerPath, 'plugins');
+const skriptPath = path.join(pluginsPath, 'Skript');
+const scriptsPath = path.join(skriptPath, 'scripts');
+
+// Action
+let skriptFiles;
+
+// Paper
+let paperJarPath;
+let latestPaperVersion;
+let latestPaperBuild;
+
+// Skript
+let skriptJarPath;
+let latestSkriptRelease;
+
+// Addons
+const addons = [];
+const addonPaths = [];
+
+// Runner
+let success = false;
+
+async function setupEnvironnement() {
+  stepStart('Setup environnement');
+
+  const skriptInput = core.getInput('scripts');
+  skriptFiles = await glob.sync(skriptInput || '*/**/*.sk');
+  stepComplete('Scripts found', skriptFiles.join(', '));
+
+  if (await fs.existsSync(skriptPath)) {
+    await fs.rmdirSync(skriptPath, { recursive: true });
+    stepComplete('Existing scripts and Skript configurations purged');
+  }
+
+  await [basePath, tempPath, runnerPath, pluginsPath, skriptPath, scriptsPath]
+    .filter((p) => !fs.existsSync(p))
+    .forEach((p) => fs.mkdirSync(p));
+  stepComplete('Environnement created');
+}
+
+async function fetchLatestSkript() {
+  stepStart('Fetch latest Skript release');
+  const { data: response } = await axios.get('https://api.github.com/repos/SkriptLang/Skript/releases/latest');
+  latestSkriptRelease = response;
+  if (!latestSkriptRelease) stepError('Cannot fetch latest Skript release!');
+  skriptJarPath = path.join(tempPath, `Skript-${latestSkriptRelease.tag_name}.jar`);
+  stepComplete('Fetched release', latestSkriptRelease.html_url);
+}
+
+async function downloadSkript() {
+  stepStart('Download Skript plugin');
+  if (await fs.existsSync(skriptJarPath)) return stepComplete('Download skipped', `Skript v${latestSkriptRelease.tag_name} was already downloaded!`);
+  const downloadUrl = latestSkriptRelease.assets[0].browser_download_url;
+  if (!downloadUrl) stepError('Cannot retrieve Skript browser download URL from latest Skript release!');
+  const writer = fs.createWriteStream(skriptJarPath);
+  const { data: skriptJar } = await axios.get(downloadUrl, { responseType: 'stream' });
+  const pipe = skriptJar.pipe(writer);
+  await new Promise((resolve) => pipe.on('finish', resolve));
+  return stepComplete('Skript downloaded', `Skript v${latestSkriptRelease.tag_name} has been downloaded!`);
+}
+
+async function fetchLatestPaper() {
+  stepStart('Fetch latest Paper version');
+
+  const { data: latestVersions } = await axios.get('https://papermc.io/api/v2/projects/paper', { headers: { 'content-type': 'application/json' } });
+  if (!latestVersions || !latestVersions.versions) stepError('Cannot fetch latest Paper version!');
+  latestPaperVersion = latestVersions.versions[latestVersions.versions.length - 1];
+  stepComplete('Fetched version', latestPaperVersion);
+
+  const { data: latestBuilds } = await axios.get(`https://papermc.io/api/v2/projects/paper/versions/${latestPaperVersion}`, { headers: { 'content-type': 'application/json' } });
+  if (!latestBuilds || !latestBuilds.builds) stepError(`Cannot fetch latest Paper build for ${latestPaperVersion}!`);
+  latestPaperBuild = latestBuilds.builds[latestBuilds.builds.length - 1];
+  paperJarPath = path.join(tempPath, `paper-${latestPaperVersion}-${latestPaperBuild}.jar`);
+  stepComplete('Fetched build', `#${latestPaperBuild}`);
+}
+
+async function downloadPaper() {
+  stepStart('Download Paper software');
+  if (await fs.existsSync(paperJarPath)) return stepComplete('Download skipped', `Paper ${latestPaperVersion}, build #${latestPaperBuild} was already downloaded!`);
+  const writer = fs.createWriteStream(paperJarPath);
+  const { data: paperJar } = await axios.get(`https://papermc.io/api/v2/projects/paper/versions/${latestPaperVersion}/builds/${latestPaperBuild}/downloads/paper-${latestPaperVersion}-${latestPaperBuild}.jar`, { responseType: 'stream' });
+  const pipe = paperJar.pipe(writer);
+  await new Promise((resolve) => pipe.on('finish', resolve));
+  return stepComplete('Paper downloaded', `Paper ${latestPaperVersion}, build #${latestPaperBuild} has been downloaded!`);
+}
+
+async function initAddons() {
+  const addonsName = core.getInput('addons');
+  if (!addonsName) return;
+  addonsName.split('\n').filter((elt) => elt !== '').forEach(addons.push);
+}
+
+async function downloadAddons() {
+  stepStart('Download addons');
+  const { data: skriptToolsAddons } = await axios.get('https://api.skripttools.net/v4/addons');
+  // eslint-disable-next-line guard-for-in
+  for (const addon in addons) {
+    const addonName = Object.keys(skriptToolsAddons.data)
+      .filter((name) => name === addons[addon]).shift();
+    const latestVersion = skriptToolsAddons.data[addonName].pop();
+    const addonPath = path.join(tempPath, latestVersion);
+    addonPaths.push(addonPath);
+    if (await fs.existsSync(addonPath)) return stepComplete(addonName, 'Skipped');
+    const writer = fs.createWriteStream(addonPath);
+    const { data: addonJar } = await axios.get(`https://skripttools.net/dl/${encodeURIComponent(latestVersion)}`, { responseType: 'stream' });
+    const pipe = addonJar.pipe(writer);
+    await new Promise((resolve) => pipe.on('finish', resolve));
+    stepComplete(addonName, 'This addon has been downloaded');
+  }
+  return true;
+}
+
+async function setupRunner() {
+  stepStart('Setup runner');
+
+  await fs.copyFileSync(paperJarPath, path.join(runnerPath, path.basename(paperJarPath)));
+  stepComplete('Paper software moved into runner');
+
+  await fs.copyFileSync(skriptJarPath, path.join(pluginsPath, path.basename(skriptJarPath)));
+  stepComplete('Skript plugin moved into runner\'s plugins');
+
+  await addonPaths.forEach((addonPath) => fs.copyFileSync(
+    addonPath,
+    path.join(pluginsPath, path.basename(addonPath)),
+  ));
+  stepComplete('Skript addons moved into runner\'s plugins');
+
+  await skriptFiles.forEach((script) => fs.copyFileSync(
+    script,
+    path.join(scriptsPath, path.basename(script)),
+  ));
+  stepComplete('Scripts moved into runner\'s Skript folder');
+}
+
+async function parseStdout(data) {
+  if (data.toString().includes('[Skript] Loading Skript')) {
+    stepComplete('Skript loaded!');
+  } else if (data.toString().includes('[Skript] All scripts loaded without errors.')) {
+    stepComplete('No errors found while parsing!');
+    success = true;
+  } else if (data.toString().includes('[Skript] Finished loading.')) {
+    if (success) {
+      stepComplete('All good. Exiting!');
+      process.exit(0);
+    } else {
+      stepError('Parse errors have occurred!');
+    }
+  }
+}
+
+async function startRunner() {
+  stepStart('Starting runner...');
+  await exec.exec('java', [
+    '-jar',
+    '-Dcom.mojang.eula.agree=true',
+    path.basename(path.join(pluginsPath, path.basename(paperJarPath))),
+    '--nogui',
+  ], {
+    cwd: runnerPath,
+    listeners: {
+      stdout: parseStdout,
+      stderr: parseStdout,
+    },
+  });
+}
+
+async function run() {
+  await setupEnvironnement();
+
+  await fetchLatestSkript();
+  await downloadSkript();
+
+  await fetchLatestPaper();
+  await downloadPaper();
+
+  await initAddons();
+  if (addons) await downloadAddons();
+
+  await setupRunner();
+  await startRunner();
+}
+
+(() => run())();
+
+
+/***/ }),
 
 /***/ 1517:
 /***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
@@ -10400,7 +10607,7 @@ function wrappy (fn, cb) {
 /***/ ((module) => {
 
 "use strict";
-module.exports = JSON.parse('{"name":"axios","version":"0.21.1","description":"Promise based HTTP client for the browser and node.js","main":"index.js","scripts":{"test":"grunt test && bundlesize","start":"node ./sandbox/server.js","build":"NODE_ENV=production grunt build","preversion":"npm test","version":"npm run build && grunt version && git add -A dist && git add CHANGELOG.md bower.json package.json","postversion":"git push && git push --tags","examples":"node ./examples/server.js","coveralls":"cat coverage/lcov.info | ./node_modules/coveralls/bin/coveralls.js","fix":"eslint --fix lib/**/*.js"},"repository":{"type":"git","url":"https://github.com/axios/axios.git"},"keywords":["xhr","http","ajax","promise","node"],"author":"Matt Zabriskie","license":"MIT","bugs":{"url":"https://github.com/axios/axios/issues"},"homepage":"https://github.com/axios/axios","devDependencies":{"bundlesize":"^0.17.0","coveralls":"^3.0.0","es6-promise":"^4.2.4","grunt":"^1.0.2","grunt-banner":"^0.6.0","grunt-cli":"^1.2.0","grunt-contrib-clean":"^1.1.0","grunt-contrib-watch":"^1.0.0","grunt-eslint":"^20.1.0","grunt-karma":"^2.0.0","grunt-mocha-test":"^0.13.3","grunt-ts":"^6.0.0-beta.19","grunt-webpack":"^1.0.18","istanbul-instrumenter-loader":"^1.0.0","jasmine-core":"^2.4.1","karma":"^1.3.0","karma-chrome-launcher":"^2.2.0","karma-coverage":"^1.1.1","karma-firefox-launcher":"^1.1.0","karma-jasmine":"^1.1.1","karma-jasmine-ajax":"^0.1.13","karma-opera-launcher":"^1.0.0","karma-safari-launcher":"^1.0.0","karma-sauce-launcher":"^1.2.0","karma-sinon":"^1.0.5","karma-sourcemap-loader":"^0.3.7","karma-webpack":"^1.7.0","load-grunt-tasks":"^3.5.2","minimist":"^1.2.0","mocha":"^5.2.0","sinon":"^4.5.0","typescript":"^2.8.1","url-search-params":"^0.10.0","webpack":"^1.13.1","webpack-dev-server":"^1.14.1"},"browser":{"./lib/adapters/http.js":"./lib/adapters/xhr.js"},"jsdelivr":"dist/axios.min.js","unpkg":"dist/axios.min.js","typings":"./index.d.ts","dependencies":{"follow-redirects":"^1.10.0"},"bundlesize":[{"path":"./dist/axios.min.js","threshold":"5kB"}]}');
+module.exports = JSON.parse("{\"name\":\"axios\",\"version\":\"0.21.1\",\"description\":\"Promise based HTTP client for the browser and node.js\",\"main\":\"index.js\",\"scripts\":{\"test\":\"grunt test && bundlesize\",\"start\":\"node ./sandbox/server.js\",\"build\":\"NODE_ENV=production grunt build\",\"preversion\":\"npm test\",\"version\":\"npm run build && grunt version && git add -A dist && git add CHANGELOG.md bower.json package.json\",\"postversion\":\"git push && git push --tags\",\"examples\":\"node ./examples/server.js\",\"coveralls\":\"cat coverage/lcov.info | ./node_modules/coveralls/bin/coveralls.js\",\"fix\":\"eslint --fix lib/**/*.js\"},\"repository\":{\"type\":\"git\",\"url\":\"https://github.com/axios/axios.git\"},\"keywords\":[\"xhr\",\"http\",\"ajax\",\"promise\",\"node\"],\"author\":\"Matt Zabriskie\",\"license\":\"MIT\",\"bugs\":{\"url\":\"https://github.com/axios/axios/issues\"},\"homepage\":\"https://github.com/axios/axios\",\"devDependencies\":{\"bundlesize\":\"^0.17.0\",\"coveralls\":\"^3.0.0\",\"es6-promise\":\"^4.2.4\",\"grunt\":\"^1.0.2\",\"grunt-banner\":\"^0.6.0\",\"grunt-cli\":\"^1.2.0\",\"grunt-contrib-clean\":\"^1.1.0\",\"grunt-contrib-watch\":\"^1.0.0\",\"grunt-eslint\":\"^20.1.0\",\"grunt-karma\":\"^2.0.0\",\"grunt-mocha-test\":\"^0.13.3\",\"grunt-ts\":\"^6.0.0-beta.19\",\"grunt-webpack\":\"^1.0.18\",\"istanbul-instrumenter-loader\":\"^1.0.0\",\"jasmine-core\":\"^2.4.1\",\"karma\":\"^1.3.0\",\"karma-chrome-launcher\":\"^2.2.0\",\"karma-coverage\":\"^1.1.1\",\"karma-firefox-launcher\":\"^1.1.0\",\"karma-jasmine\":\"^1.1.1\",\"karma-jasmine-ajax\":\"^0.1.13\",\"karma-opera-launcher\":\"^1.0.0\",\"karma-safari-launcher\":\"^1.0.0\",\"karma-sauce-launcher\":\"^1.2.0\",\"karma-sinon\":\"^1.0.5\",\"karma-sourcemap-loader\":\"^0.3.7\",\"karma-webpack\":\"^1.7.0\",\"load-grunt-tasks\":\"^3.5.2\",\"minimist\":\"^1.2.0\",\"mocha\":\"^5.2.0\",\"sinon\":\"^4.5.0\",\"typescript\":\"^2.8.1\",\"url-search-params\":\"^0.10.0\",\"webpack\":\"^1.13.1\",\"webpack-dev-server\":\"^1.14.1\"},\"browser\":{\"./lib/adapters/http.js\":\"./lib/adapters/xhr.js\"},\"jsdelivr\":\"dist/axios.min.js\",\"unpkg\":\"dist/axios.min.js\",\"typings\":\"./index.d.ts\",\"dependencies\":{\"follow-redirects\":\"^1.10.0\"},\"bundlesize\":[{\"path\":\"./dist/axios.min.js\",\"threshold\":\"5kB\"}]}");
 
 /***/ }),
 
@@ -10524,9 +10731,8 @@ module.exports = require("zlib");;
 /******/ 	// The require function
 /******/ 	function __nccwpck_require__(moduleId) {
 /******/ 		// Check if module is in cache
-/******/ 		var cachedModule = __webpack_module_cache__[moduleId];
-/******/ 		if (cachedModule !== undefined) {
-/******/ 			return cachedModule.exports;
+/******/ 		if(__webpack_module_cache__[moduleId]) {
+/******/ 			return __webpack_module_cache__[moduleId].exports;
 /******/ 		}
 /******/ 		// Create a new module (and put it into the cache)
 /******/ 		var module = __webpack_module_cache__[moduleId] = {
@@ -10563,209 +10769,11 @@ module.exports = require("zlib");;
 /******/ 	
 /******/ 	/* webpack/runtime/compat */
 /******/ 	
-/******/ 	if (typeof __nccwpck_require__ !== 'undefined') __nccwpck_require__.ab = __dirname + "/";/************************************************************************/
-var __webpack_exports__ = {};
-// This entry need to be wrapped in an IIFE because it need to be isolated against other modules in the chunk.
-(() => {
-const core = __nccwpck_require__(2186);
-const exec = __nccwpck_require__(1514);
-const fs = __nccwpck_require__(5747);
-const path = __nccwpck_require__(5622);
-const axios = __nccwpck_require__(6545);
-const glob = __nccwpck_require__(1957);
-const {
-  stepStart,
-  stepComplete,
-  stepError,
-} = __nccwpck_require__(1517);
-
-const basePath = path.join(__dirname, 'skript-action');
-const tempPath = path.join(basePath, 'temp');
-const runnerPath = path.join(basePath, 'runner');
-const pluginsPath = path.join(runnerPath, 'plugins');
-const skriptPath = path.join(pluginsPath, 'Skript');
-const scriptsPath = path.join(skriptPath, 'scripts');
-
-// Action
-let skriptFiles;
-
-// Paper
-let paperJarPath;
-let latestPaperVersion;
-let latestPaperBuild;
-
-// Skript
-let skriptJarPath;
-let latestSkriptRelease;
-
-// Addons
-let addons;
-const addonPaths = [];
-
-// Runner
-let success = false;
-
-async function setupEnvironnement() {
-  stepStart('Setup environnement');
-
-  const skriptInput = core.getInput('scripts');
-  skriptFiles = await glob.sync(skriptInput || '*/**/*.sk');
-  stepComplete('Scripts found', skriptFiles.join(', '));
-
-  if (await fs.existsSync(skriptPath)) {
-    await fs.rmdirSync(skriptPath, { recursive: true });
-    stepComplete('Existing scripts and Skript configurations purged');
-  }
-
-  await [basePath, tempPath, runnerPath, pluginsPath, skriptPath, scriptsPath]
-    .filter((p) => !fs.existsSync(p))
-    .forEach((p) => fs.mkdirSync(p));
-  stepComplete('Environnement created');
-}
-
-async function fetchLatestSkript() {
-  stepStart('Fetch latest Skript release');
-  const { data: response } = await axios.get('https://api.github.com/repos/SkriptLang/Skript/releases/latest');
-  latestSkriptRelease = response;
-  if (!latestSkriptRelease) stepError('Cannot fetch latest Skript release!');
-  skriptJarPath = path.join(tempPath, `Skript-${latestSkriptRelease.tag_name}.jar`);
-  stepComplete('Fetched release', latestSkriptRelease.html_url);
-}
-
-async function downloadSkript() {
-  stepStart('Download Skript plugin');
-  if (await fs.existsSync(skriptJarPath)) return stepComplete('Download skipped', `Skript v${latestSkriptRelease.tag_name} was already downloaded!`);
-  const downloadUrl = latestSkriptRelease.assets[0].browser_download_url;
-  if (!downloadUrl) stepError('Cannot retrieve Skript browser download URL from latest Skript release!');
-  const writer = fs.createWriteStream(skriptJarPath);
-  const { data: skriptJar } = await axios.get(downloadUrl, { responseType: 'stream' });
-  await skriptJar.pipe(writer);
-  return new Promise((resolve) => writer.on('finish', resolve));
-}
-
-async function fetchLatestPaper() {
-  stepStart('Fetch latest Paper version');
-
-  const { data: latestVersions } = await axios.get('https://papermc.io/api/v2/projects/paper', { headers: { 'content-type': 'application/json' } });
-  if (!latestVersions || !latestVersions.versions) stepError('Cannot fetch latest Paper version!');
-  latestPaperVersion = latestVersions.versions[latestVersions.versions.length - 1];
-  stepComplete('Fetched version', latestPaperVersion);
-
-  const { data: latestBuilds } = await axios.get(`https://papermc.io/api/v2/projects/paper/versions/${latestPaperVersion}`, { headers: { 'content-type': 'application/json' } });
-  if (!latestBuilds || !latestBuilds.builds) stepError(`Cannot fetch latest Paper build for ${latestPaperVersion}!`);
-  latestPaperBuild = latestBuilds.builds[latestBuilds.builds.length - 1];
-  paperJarPath = path.join(tempPath, `paper-${latestPaperVersion}-${latestPaperBuild}.jar`);
-  stepComplete('Fetched build', `#${latestPaperBuild}`);
-}
-
-async function downloadPaper() {
-  stepStart('Download Paper software');
-  if (await fs.existsSync(paperJarPath)) return stepComplete('Download skipped', `Paper ${latestPaperVersion}, build #${latestPaperBuild} was already downloaded!`);
-  const writer = fs.createWriteStream(paperJarPath);
-  const { data: paperJar } = await axios.get(`https://papermc.io/api/v2/projects/paper/versions/${latestPaperVersion}/builds/${latestPaperBuild}/downloads/paper-${latestPaperVersion}-${latestPaperBuild}.jar`, { responseType: 'stream' });
-  await paperJar.pipe(writer);
-  return new Promise((resolve) => writer.on('finish', resolve));
-}
-
-async function initAddons() {
-  const addonsName = core.getInput('addons');
-  if (!addonsName) return;
-  addons = addonsName.split('\n').filter((elt) => elt !== '');
-}
-
-async function downloadAddons() {
-  stepStart('Download addons');
-  const { data: skriptToolsAddons } = await axios.get('https://api.skripttools.net/v4/addons');
-  await addons.forEach(async (addon) => {
-    const addonName = Object.keys(skriptToolsAddons.data).filter((name) => name === addon).shift();
-    const latestVersion = skriptToolsAddons.data[addonName].pop();
-    const addonPath = path.join(tempPath, latestVersion);
-    addonPaths.push(addonPath);
-    if (await fs.existsSync(addonPath)) stepComplete(addonName, 'This addon has already been downloaded');
-    const writer = fs.createWriteStream(addonPath);
-    const { data: addonJar } = await axios.get(`https://skripttools.net/dl/${encodeURIComponent(latestVersion)}`, { responseType: 'stream' });
-    await addonJar.pipe(writer);
-    stepComplete(addonName, 'This addon has been downloaded');
-  });
-}
-
-async function setupRunner() {
-  stepStart('Setup runner');
-
-  await fs.copyFileSync(paperJarPath, path.join(runnerPath, path.basename(paperJarPath)));
-  stepComplete('Paper software moved into runner');
-
-  await fs.copyFileSync(skriptJarPath, path.join(pluginsPath, path.basename(skriptJarPath)));
-  stepComplete('Skript plugin moved into runner\'s plugins');
-
-  await addonPaths.forEach((addonPath) => fs.copyFileSync(
-    addonPath,
-    path.join(pluginsPath, path.basename(addonPath)),
-  ));
-  stepComplete('Skript addons moved into runner\'s plugins');
-
-  await skriptFiles.forEach((script) => fs.copyFileSync(
-    script,
-    path.join(scriptsPath, path.basename(script)),
-  ));
-  stepComplete('Scripts moved into runner\'s Skript folder');
-}
-
-async function parseStdout(data) {
-  if (data.toString().includes('[Skript] Loading Skript')) {
-    stepComplete('Skript loaded!');
-  } else if (data.toString().includes('[Skript] All scripts loaded without errors.')) {
-    stepComplete('No errors found while parsing!');
-    success = true;
-  } else if (data.toString().includes('[Skript] Finished loading.')) {
-    if (success) {
-      stepComplete('All good. Exiting!');
-      process.exit(0);
-    } else {
-      stepError('Parse errors have occurred!');
-    }
-  }
-}
-
-async function startRunner() {
-  stepStart('Starting runner...');
-  await exec.exec('java', [
-    '-jar',
-    '-Dcom.mojang.eula.agree=true',
-    path.basename(path.join(pluginsPath, path.basename(paperJarPath))),
-    '--nogui',
-  ], {
-    cwd: runnerPath,
-    listeners: {
-      stdout: parseStdout,
-      stderr: parseStdout,
-    },
-  });
-}
-
-async function run() {
-  await setupEnvironnement();
-
-  await fetchLatestSkript();
-  await downloadSkript();
-  stepComplete('Skript downloaded', `Skript v${latestSkriptRelease.tag_name} has been downloaded!`);
-
-  await fetchLatestPaper();
-  await downloadPaper();
-  stepComplete('Paper downloaded', `Paper ${latestPaperVersion}, build #${latestPaperBuild} has been downloaded!`);
-
-  await initAddons();
-  if (addons) await downloadAddons();
-
-  await setupRunner();
-  await startRunner();
-}
-
-(() => run())();
-
-})();
-
-module.exports = __webpack_exports__;
+/******/ 	__nccwpck_require__.ab = __dirname + "/";/************************************************************************/
+/******/ 	// module exports must be returned from runtime so entry inlining is disabled
+/******/ 	// startup
+/******/ 	// Load entry module and return exports
+/******/ 	return __nccwpck_require__(2932);
 /******/ })()
 ;
 //# sourceMappingURL=index.js.map
