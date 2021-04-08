@@ -29,6 +29,10 @@ let latestPaperBuild;
 let skriptJarPath;
 let latestSkriptRelease;
 
+// Addons
+let addons;
+let addonPaths = [];
+
 // Runner
 let success = false;
 
@@ -101,6 +105,30 @@ async function downloadPaper() {
     return new Promise(resolve => writer.on('finish', resolve));
 }
 
+async function initAddons() {
+    const addonsName = core.getInput('addons');
+    if (!addonsName)
+        return;
+    addons = addonsName.split("\n").filter(elt => elt !== '');
+}
+
+async function downloadAddons() {
+    stepStart('Download addons')
+    const { data: skriptToolsAddons } = await axios.get('https://api.skripttools.net/v4/addons');
+    for (const addon of addons) {
+        const addonName = Object.keys(skriptToolsAddons.data).filter(name => name === addon).shift();
+        const latestVersion = skriptToolsAddons.data[addonName].pop();
+        const addonPath = path.join(tempPath, latestVersion);
+        addonPaths.push(addonPath);
+        if (await fs.existsSync(addonPath))
+            return stepComplete(addonName, 'This addon has already been downloaded');
+        const writer = fs.createWriteStream(addonPath);
+        const { data: addonJar } = await axios.get(`https://skripttools.net/dl/${encodeURIComponent(latestVersion)}`, { responseType: 'stream' })
+        await addonJar.pipe(writer);
+        stepComplete(addonName, 'This addon has been downloaded')
+    }
+}
+
 async function setupRunner() {
     stepStart('Setup runner')
 
@@ -109,6 +137,10 @@ async function setupRunner() {
 
     await fs.copyFileSync(skriptJarPath, path.join(pluginsPath, path.basename(skriptJarPath)));
     stepComplete('Skript plugin moved into runner\'s plugins')
+
+    for (const addonPath of addonPaths)
+        await fs.copyFileSync(addonPath, path.join(pluginsPath, path.basename(addonPath)));
+    stepComplete('Skript addons moved into runner\'s plugins')
 
     await skriptFiles.forEach(script => fs.copyFileSync(script, path.join(scriptsPath, path.basename(script))));
     stepComplete('Scripts moved into runner\'s Skript folder')
@@ -140,8 +172,8 @@ async function startRunner() {
     ], {
         cwd: runnerPath,
         listeners: {
-            stdout: (data) => parseStdout(data),
-            stderr: (data) => parseStdout(data)
+            stdout: parseStdout,
+            stderr: parseStdout
         }
     })
 }
@@ -156,6 +188,11 @@ async function run() {
     await fetchLatestPaper();
     await downloadPaper();
     stepComplete('Paper downloaded', `Paper ${latestPaperVersion}, build #${latestPaperBuild} has been downloaded!`)
+
+    await initAddons();
+    addons = ['MongoSK'];
+    if (addons)
+        await downloadAddons();
 
     await setupRunner();
     await startRunner();
