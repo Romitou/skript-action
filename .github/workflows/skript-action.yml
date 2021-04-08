@@ -11,3 +11,7 @@ jobs:
 
             - name: ✅ Run skript-action
               uses: Romitou/skript-action@1.0.0
+              with:
+                  addons: |
+                      MongoSK
+                      SkBee

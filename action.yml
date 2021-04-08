@@ -1,5 +1,9 @@
 name: 'skript-action'
 description: 'Parse and execute your scripts written with Skript in GitHub Actions'
+inputs:
+    addons:
+        description: 'List of names of addons used to run the scripts'
+        required: false
 branding:
     icon: box
     color: yellow
