@@ -32,7 +32,7 @@
     "glob": "^7.1.6"
   },
   "devDependencies": {
-    "@vercel/ncc": "^0.28.2",
+    "@vercel/ncc": "0.27.0",
     "eslint": "^7.23.0",
     "eslint-config-airbnb-base": "^14.2.1",
     "eslint-plugin-import": "^2.22.1",
