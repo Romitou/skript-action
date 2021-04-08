@@ -103,7 +103,8 @@ async function downloadPaper() {
 async function initAddons() {
   const addonsName = core.getInput('addons');
   if (!addonsName) return;
-  addonsName.split('\n').filter((elt) => elt !== '').forEach(addons.push);
+  const tempAddons = addonsName.split('\n').filter((elt) => elt !== '');
+  await tempAddons.forEach((addon) => addons.push(addon));
 }
 
 async function downloadAddons() {
