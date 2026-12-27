@@ -1,200 +1,162 @@
 const core = require('@actions/core');
-const exec = require('@actions/exec');
+const axios = require('axios');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const axios = require('axios');
-const glob = require('glob');
-const {
-  stepStart,
-  stepComplete,
-  stepError,
-} = require('./logger');
+const { createInterface } = require('readline');
+const { pipeline } = require('stream/promises');
+const { stripVTControlCharacters } = require('util');
+const { stepStart, stepComplete, stepError } = require('./logger');
+
+const PAPER_API = 'https://fill.papermc.io/v3/projects/paper';
+const SKRIPT_API = 'https://api.github.com/repos/SkriptLang/Skript/releases/latest';
+const ADDONS_API = 'https://api.skripttools.net/v4/addons';
+const ADDONS_DOWNLOAD = 'https://skripttools.net/dl';
 
 const basePath = path.join(__dirname, 'skript-action');
 const tempPath = path.join(basePath, 'temp');
 const runnerPath = path.join(basePath, 'runner');
 const pluginsPath = path.join(runnerPath, 'plugins');
-const skriptPath = path.join(pluginsPath, 'Skript');
-const scriptsPath = path.join(skriptPath, 'scripts');
+const scriptsPath = path.join(pluginsPath, 'Skript', 'scripts');
 
-// Action
-let skriptFiles;
-
-// Paper
-let paperJarPath;
-let latestPaperVersion;
-let latestPaperBuild;
-
-// Skript
-let skriptJarPath;
-let latestSkriptRelease;
-
-// Addons
-const addons = [];
-const addonPaths = [];
-
-// Runner
-let success = false;
-
-async function setupEnvironnement() {
-  stepStart('Setup environnement');
-
-  const skriptInput = core.getInput('scripts');
-  skriptFiles = await glob.sync(skriptInput || '*/**/*.sk');
-  stepComplete('Scripts found', skriptFiles.join(', '));
-
-  if (await fs.existsSync(skriptPath)) {
-    await fs.rmdirSync(skriptPath, { recursive: true });
-    stepComplete('Existing scripts and Skript configurations purged');
+/**
+ * Downloads a file into the temp folder, unless it is already there.
+ * @returns {Promise<string>} Path of the downloaded file
+ */
+async function download(url, fileName) {
+  const filePath = path.join(tempPath, fileName);
+  if (fs.existsSync(filePath)) {
+    stepComplete('Download skipped', `${fileName} was already downloaded`);
+    return filePath;
   }
-
-  await [basePath, tempPath, runnerPath, pluginsPath, skriptPath, scriptsPath]
-    .filter((p) => !fs.existsSync(p))
-    .forEach((p) => fs.mkdirSync(p));
-  stepComplete('Environnement created');
+  const { data } = await axios.get(url, { responseType: 'stream' });
+  // Only use the final name once complete, so that a partial file is never reused.
+  await pipeline(data, fs.createWriteStream(`${filePath}.part`));
+  fs.renameSync(`${filePath}.part`, filePath);
+  stepComplete('Downloaded', fileName);
+  return filePath;
 }
 
-async function fetchLatestSkript() {
-  stepStart('Fetch latest Skript release');
-  const { data: response } = await axios.get('https://api.github.com/repos/SkriptLang/Skript/releases/latest');
-  latestSkriptRelease = response;
-  if (!latestSkriptRelease) stepError('Cannot fetch latest Skript release!');
-  skriptJarPath = path.join(tempPath, `Skript-${latestSkriptRelease.tag_name}.jar`);
-  stepComplete('Fetched release', latestSkriptRelease.html_url);
+function findScripts() {
+  stepStart('Find scripts');
+  const pattern = core.getInput('scripts') || '**/*.sk';
+  const scripts = fs.globSync(pattern, {
+    exclude: (file) => ['node_modules', 'skript-action'].includes(path.basename(file)),
+  });
+  if (!scripts.length) throw new Error(`No script matches "${pattern}"!`);
+  stepComplete('Scripts found', scripts.join(', '));
+  return scripts;
+}
+
+function setupEnvironment() {
+  stepStart('Setup environment');
+  // Plugins are copied again on each run, only downloads are kept.
+  fs.rmSync(pluginsPath, { recursive: true, force: true });
+  fs.mkdirSync(tempPath, { recursive: true });
+  fs.mkdirSync(scriptsPath, { recursive: true });
+  stepComplete('Environment created');
 }
 
 async function downloadSkript() {
-  stepStart('Download Skript plugin');
-  if (await fs.existsSync(skriptJarPath)) return stepComplete('Download skipped', `Skript v${latestSkriptRelease.tag_name} was already downloaded!`);
-  const downloadUrl = latestSkriptRelease.assets[0].browser_download_url;
-  if (!downloadUrl) stepError('Cannot retrieve Skript browser download URL from latest Skript release!');
-  const writer = fs.createWriteStream(skriptJarPath);
-  const { data: skriptJar } = await axios.get(downloadUrl, { responseType: 'stream' });
-  const pipe = skriptJar.pipe(writer);
-  await new Promise((resolve) => pipe.on('finish', resolve));
-  return stepComplete('Skript downloaded', `Skript v${latestSkriptRelease.tag_name} has been downloaded!`);
-}
-
-async function fetchLatestPaper() {
-  stepStart('Fetch latest Paper version');
-
-  const { data: latestVersions } = await axios.get('https://papermc.io/api/v2/projects/paper', { headers: { 'content-type': 'application/json' } });
-  if (!latestVersions || !latestVersions.versions) stepError('Cannot fetch latest Paper version!');
-  latestPaperVersion = latestVersions.versions[latestVersions.versions.length - 1];
-  stepComplete('Fetched version', latestPaperVersion);
-
-  const { data: latestBuilds } = await axios.get(`https://papermc.io/api/v2/projects/paper/versions/${latestPaperVersion}`, { headers: { 'content-type': 'application/json' } });
-  if (!latestBuilds || !latestBuilds.builds) stepError(`Cannot fetch latest Paper build for ${latestPaperVersion}!`);
-  latestPaperBuild = latestBuilds.builds[latestBuilds.builds.length - 1];
-  paperJarPath = path.join(tempPath, `paper-${latestPaperVersion}-${latestPaperBuild}.jar`);
-  stepComplete('Fetched build', `#${latestPaperBuild}`);
+  stepStart('Download latest Skript release');
+  const { data: release } = await axios.get(SKRIPT_API);
+  const jar = release.assets.find(({ name }) => name.endsWith('.jar'));
+  if (!jar) throw new Error(`Skript ${release.tag_name} has no downloadable jar!`);
+  return download(jar.browser_download_url, `Skript-${release.tag_name}.jar`);
 }
 
 async function downloadPaper() {
-  stepStart('Download Paper software');
-  if (await fs.existsSync(paperJarPath)) return stepComplete('Download skipped', `Paper ${latestPaperVersion}, build #${latestPaperBuild} was already downloaded!`);
-  const writer = fs.createWriteStream(paperJarPath);
-  const { data: paperJar } = await axios.get(`https://papermc.io/api/v2/projects/paper/versions/${latestPaperVersion}/builds/${latestPaperBuild}/downloads/paper-${latestPaperVersion}-${latestPaperBuild}.jar`, { responseType: 'stream' });
-  const pipe = paperJar.pipe(writer);
-  await new Promise((resolve) => pipe.on('finish', resolve));
-  return stepComplete('Paper downloaded', `Paper ${latestPaperVersion}, build #${latestPaperBuild} has been downloaded!`);
-}
-
-async function initAddons() {
-  const addonsName = core.getInput('addons');
-  if (!addonsName) return;
-  const tempAddons = addonsName.split('\n').filter((elt) => elt !== '');
-  await tempAddons.forEach((addon) => addons.push(addon));
+  stepStart('Download latest stable Paper build');
+  const { data: project } = await axios.get(PAPER_API);
+  // Versions are grouped by major version, from the newest to the oldest.
+  const versions = Object.values(project.versions).flat().filter((version) => !version.includes('-'));
+  for (const version of versions) {
+    const { data: build } = await axios.get(`${PAPER_API}/versions/${version}/builds/latest`);
+    if (build.channel === 'STABLE') {
+      const { name, url } = build.downloads['server:default'];
+      return download(url, name);
+    }
+  }
+  throw new Error('Cannot find a stable Paper build!');
 }
 
 async function downloadAddons() {
+  const names = core.getMultilineInput('addons');
+  if (!names.length) return [];
+
   stepStart('Download addons');
-  const { data: skriptToolsAddons } = await axios.get('https://api.skripttools.net/v4/addons');
-  // eslint-disable-next-line guard-for-in
-  for (const addon in addons) {
-    const addonName = Object.keys(skriptToolsAddons.data)
-      .filter((name) => name === addons[addon]).shift();
-    const latestVersion = skriptToolsAddons.data[addonName].pop();
-    const addonPath = path.join(tempPath, latestVersion);
-    addonPaths.push(addonPath);
-    if (await fs.existsSync(addonPath)) return stepComplete(addonName, 'Skipped');
-    const writer = fs.createWriteStream(addonPath);
-    const { data: addonJar } = await axios.get(`https://skripttools.net/dl/${encodeURIComponent(latestVersion)}`, { responseType: 'stream' });
-    const pipe = addonJar.pipe(writer);
-    await new Promise((resolve) => pipe.on('finish', resolve));
-    stepComplete(addonName, 'This addon has been downloaded');
+  const { data: { data: available } } = await axios.get(ADDONS_API);
+  const addonPaths = [];
+  for (const name of names) {
+    if (!available[name]) throw new Error(`Addon "${name}" does not exist on SkriptTools!`);
+    const latestVersion = available[name][available[name].length - 1];
+    addonPaths.push(await download(`${ADDONS_DOWNLOAD}/${encodeURIComponent(latestVersion)}`, latestVersion));
   }
-  return true;
+  return addonPaths;
 }
 
-async function setupRunner() {
+function setupRunner(plugins, scripts) {
   stepStart('Setup runner');
+  plugins.forEach((plugin) => {
+    fs.copyFileSync(plugin, path.join(pluginsPath, path.basename(plugin)));
+  });
+  stepComplete('Plugins copied');
 
-  await fs.copyFileSync(paperJarPath, path.join(runnerPath, path.basename(paperJarPath)));
-  stepComplete('Paper software moved into runner');
-
-  await fs.copyFileSync(skriptJarPath, path.join(pluginsPath, path.basename(skriptJarPath)));
-  stepComplete('Skript plugin moved into runner\'s plugins');
-
-  await addonPaths.forEach((addonPath) => fs.copyFileSync(
-    addonPath,
-    path.join(pluginsPath, path.basename(addonPath)),
-  ));
-  stepComplete('Skript addons moved into runner\'s plugins');
-
-  await skriptFiles.forEach((script) => fs.copyFileSync(
-    script,
-    path.join(scriptsPath, path.basename(script)),
-  ));
-  stepComplete('Scripts moved into runner\'s Skript folder');
+  // Keep the folder structure, so that scripts sharing a name do not overwrite each other.
+  scripts.forEach((script) => {
+    const target = path.join(scriptsPath, path.relative(process.cwd(), path.resolve(script)));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(script, target);
+  });
+  stepComplete('Scripts copied');
 }
 
-async function parseStdout(data) {
-  if (data.toString().includes('[Skript] Loading Skript')) {
-    stepComplete('Skript loaded!');
-  } else if (data.toString().includes('[Skript] All scripts loaded without errors.')) {
-    stepComplete('No errors found while parsing!');
-    success = true;
-  } else if (data.toString().includes('[Skript] Finished loading.')) {
-    if (success) {
-      stepComplete('All good. Exiting!');
-      process.exit(0);
-    } else {
-      stepError('Parse errors have occurred!');
-    }
-  }
-}
+/**
+ * Starts the server, and stops it as soon as it is ready.
+ * @returns {Promise<boolean>} Whether Skript loaded all the scripts without errors
+ */
+function startRunner(paperPath) {
+  stepStart('Start runner');
+  return new Promise((resolve, reject) => {
+    const server = spawn('java', ['-Dcom.mojang.eula.agree=true', '-jar', paperPath, '--nogui'], {
+      cwd: runnerPath,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    let finished = false;
+    let success = false;
+    const failedPlugins = [];
 
-async function startRunner() {
-  stepStart('Starting runner...');
-  await exec.exec('java', [
-    '-jar',
-    '-Dcom.mojang.eula.agree=true',
-    path.basename(path.join(pluginsPath, path.basename(paperJarPath))),
-    '--nogui',
-  ], {
-    cwd: runnerPath,
-    listeners: {
-      stdout: parseStdout,
-      stderr: parseStdout,
-    },
+    createInterface({ input: server.stdout }).on('line', (line) => {
+      core.info(line);
+      // Skript colors its messages, even when the output is not a terminal.
+      const text = stripVTControlCharacters(line);
+      if (text.includes('[Skript] All scripts loaded without errors.')) success = true;
+      if (text.includes('[Skript] Finished loading.')) finished = true;
+      const failedPlugin = text.match(/Error occurred while enabling (.+?) \(/);
+      if (failedPlugin) failedPlugins.push(failedPlugin[1]);
+      if (text.includes(']: Done (')) server.stdin.end('stop\n');
+    });
+
+    server.on('error', reject);
+    server.on('close', (code) => {
+      if (failedPlugins.length) reject(new Error(`Some plugins could not be enabled: ${failedPlugins.join(', ')}`));
+      else if (finished) resolve(success);
+      else reject(new Error(`The server stopped before Skript loaded the scripts (exit code ${code})!`));
+    });
   });
 }
 
 async function run() {
-  await setupEnvironnement();
+  const scripts = findScripts();
+  setupEnvironment();
 
-  await fetchLatestSkript();
-  await downloadSkript();
+  const skript = await downloadSkript();
+  const paper = await downloadPaper();
+  const addons = await downloadAddons();
 
-  await fetchLatestPaper();
-  await downloadPaper();
-
-  await initAddons();
-  if (addons) await downloadAddons();
-
-  await setupRunner();
-  await startRunner();
+  setupRunner([skript, ...addons], scripts);
+  if (!await startRunner(paper)) throw new Error('Some scripts contain errors, see the logs above.');
+  stepComplete('All scripts loaded without errors!');
 }
 
-(() => run())();
+run().catch((error) => stepError(error.message));

@@ -1,12 +1,16 @@
 name: 'skript-action'
 description: 'Parse and execute your scripts written with Skript in GitHub Actions'
 inputs:
-    addons:
-        description: 'List of names of addons used to run the scripts'
-        required: false
+  scripts:
+    description: 'Glob pattern of the scripts to load'
+    required: false
+    default: '**/*.sk'
+  addons:
+    description: 'Names of the addons to install, one per line'
+    required: false
 branding:
-    icon: box
-    color: yellow
+  icon: box
+  color: yellow
 runs:
-  using: 'node12'
+  using: 'node24'
   main: 'dist/index.js'

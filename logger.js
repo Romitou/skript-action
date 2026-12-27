@@ -1,27 +1,28 @@
+const core = require('@actions/core');
 const chalk = require('chalk');
 
 /**
- * @param stepName Name of the step
+ * @param {string} stepName Name of the step
  */
 function stepStart(stepName) {
-  console.log();
-  console.log(`${chalk.gray('==>')} ${chalk.whiteBright(stepName)}`);
+  core.info(`\n${chalk.gray('==>')} ${chalk.whiteBright(stepName)}`);
 }
 
 /**
- * @param stepName    Name of the step
- * @param description Description of the step
+ * @param {string} stepName Name of the step
+ * @param {string} [description] Description of the step
  */
 function stepComplete(stepName, description) {
-  console.log(`${chalk.greenBright(' ✔ ')} ${chalk.blue(stepName)}${description ? ` ${chalk.gray(description)}` : ''}`);
+  core.info(`${chalk.greenBright(' ✔ ')} ${chalk.blue(stepName)}${description ? ` ${chalk.gray(description)}` : ''}`);
 }
 
 /**
- * @param error Error of the step
+ * Prints the error and marks the workflow step as failed.
+ * @param {string} error Error of the step
  */
 function stepError(error) {
-  console.log(`${chalk.redBright(' ❌ ')} ${chalk.red(error)}`);
-  process.exit(0);
+  core.info(`${chalk.redBright(' ❌ ')} ${chalk.red(error)}`);
+  core.setFailed(error);
 }
 
 module.exports = {
