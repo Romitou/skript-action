@@ -2,16 +2,43 @@ name: skript-action
 
 on: [push, pull_request]
 
-jobs:
-    runner:
-        runs-on: ubuntu-latest
-        steps:
-            - name: ⬇️ Checkout
-              uses: actions/checkout@v2
+permissions:
+  contents: read
 
-            - name: ✅ Run skript-action
-              uses: Romitou/skript-action@1.0.0
-              with:
-                  addons: |
-                      MongoSK
-                      SkBee
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v7
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: 📦 Install dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: 🚨 Lint
+        run: yarn lint
+
+      - name: 🏗️ Check that dist/ is up to date
+        run: yarn build && git diff --exit-code dist/
+
+  runner:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v7
+
+      - name: ☕ Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: ✅ Run skript-action on the example scripts
+        uses: ./
+        with:
+          scripts: scripts/**/*.sk
